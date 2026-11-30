@@ -1,0 +1,6 @@
+{
+  "name": "Drishti",
+  "description": "AI-powered civic issue reporting and resolution platform transforming voice messages and photos into tracked municipal complaints.",
+  "requestFramePermissions": ["microphone", "geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

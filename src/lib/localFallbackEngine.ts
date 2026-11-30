@@ -1,0 +1,296 @@
+import {
+  AIAnalysisResult,
+  CivicComplaint,
+  CivicInsightItem,
+  IssueCategory,
+  LanguageCode,
+  MunicipalDepartment,
+  PriorityLevel,
+  SeverityLevel,
+} from '../types/civic';
+import { CATEGORY_DEPARTMENT_MAP } from '../data/seedComplaints';
+import { haversineKm } from './utils';
+
+const KEYWORD_RULES: Array<{
+  category: IssueCategory;
+  keywords: string[];
+  baseSeverity: SeverityLevel;
+  action: string;
+}> = [
+  {
+    category: 'Road Infrastructure',
+    keywords: [
+      'pothole',
+      'crater',
+      'asphalt',
+      'road',
+      'speed breaker',
+      'manhole',
+      'tarmac',
+      'गड्ढा',
+      'सड़क',
+      'खड्डा',
+      'ಗುಂಡಿ',
+      'பள்ளம்',
+      'গর্ত',
+    ],
+    baseSeverity: 'High',
+    action:
+      'Deploy reflective safety cones immediately, pump standing water, and schedule cold-mix asphalt patching within 24 hours.',
+  },
+  {
+    category: 'Water Supply & Leaks',
+    keywords: [
+      'water',
+      'leak',
+      'pipe',
+      'burst',
+      'valve',
+      'seepage',
+      'tap',
+      'पानी',
+      'पाइप',
+      'रिसाव',
+      'ನೀರು',
+      'தண்ணீர்',
+      'জল',
+    ],
+    baseSeverity: 'Critical',
+    action:
+      'Isolate upstream sector supply valve and dispatch emergency pipeline repair and gasket sealing crew.',
+  },
+  {
+    category: 'Street Lighting',
+    keywords: [
+      'streetlight',
+      'light',
+      'lamp',
+      'dark',
+      'pole',
+      'bulb',
+      'flicker',
+      'बिजली',
+      'खंभा',
+      'बत्ती',
+      'अंधेरा',
+      'ದೀಪ',
+      'விளக்கு',
+      'আলো',
+    ],
+    baseSeverity: 'High',
+    action:
+      'De-energize affected feeder circuit for safety check, inspect pole stability, and replace luminaire or relay driver.',
+  },
+  {
+    category: 'Waste Management',
+    keywords: [
+      'garbage',
+      'waste',
+      'trash',
+      'bin',
+      'dumpster',
+      'smell',
+      'rubble',
+      'debris',
+      'कचरा',
+      'कूड़ा',
+      'गंदगी',
+      'ಕಸ',
+      'குப்பை',
+      'আবর্জনা',
+    ],
+    baseSeverity: 'High',
+    action:
+      'Dispatch municipal compactor collection vehicle, clear overflowing spill, and sanitize surrounding curb.',
+  },
+  {
+    category: 'Drainage & Flooding',
+    keywords: [
+      'drain',
+      'flood',
+      'clog',
+      'sewage',
+      'stormwater',
+      'culvert',
+      'stagnant',
+      'नाला',
+      'जलभराव',
+      'गटर',
+      'ಚರಂಡಿ',
+      'வடிகால்',
+      'নর্দমা',
+    ],
+    baseSeverity: 'High',
+    action:
+      'Deploy high-pressure jetting and vacuum desilting unit to clear blocked storm grates and verify downstream flow.',
+  },
+  {
+    category: 'Public Infrastructure',
+    keywords: ['footpath', 'sidewalk', 'bench', 'park', 'shelter', 'grate', 'slab', 'railing'],
+    baseSeverity: 'Medium',
+    action: 'Cordon off damaged civic fixture and dispatch Public Works repair unit.',
+  },
+];
+
+export function analyzeComplaintClientFallback(params: {
+  transcript: string;
+  language?: LanguageCode;
+  locationText?: string;
+  imageHint?: string;
+}): AIAnalysisResult {
+  const raw = `${params.transcript || ''} ${params.imageHint || ''}`.trim();
+  const lower = raw.toLowerCase();
+
+  let matchedRule = KEYWORD_RULES[0];
+  let bestScore = 0;
+
+  for (const rule of KEYWORD_RULES) {
+    let score = 0;
+    for (const kw of rule.keywords) {
+      if (lower.includes(kw.toLowerCase())) score += 1;
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      matchedRule = rule;
+    }
+  }
+
+  const category: IssueCategory = bestScore > 0 ? matchedRule.category : 'Public Infrastructure';
+  const department: MunicipalDepartment = CATEGORY_DEPARTMENT_MAP[category];
+  const urgentSignals = ['huge', 'deep', 'burst', 'gushing', 'accident', 'skid', 'danger', 'critical', 'college', 'school', 'बड़ा', 'खतरनाक'];
+  const hasUrgent = urgentSignals.some((s) => lower.includes(s));
+
+  let severity: SeverityLevel = bestScore > 0 ? matchedRule.baseSeverity : 'Medium';
+  if (hasUrgent && severity === 'Medium') severity = 'High';
+
+  const priorityMap: Record<SeverityLevel, PriorityLevel> = {
+    Critical: 'Urgent (P1)',
+    High: 'High (P2)',
+    Medium: 'Normal (P3)',
+    Low: 'Scheduled (P4)',
+  };
+
+  const locSnippet = params.locationText ? ` near ${params.locationText}` : '';
+  return {
+    title:
+      category === 'Road Infrastructure'
+        ? `Dangerous road hazard${locSnippet || ' on public road'}`
+        : `${category} issue${locSnippet}`,
+    description: raw,
+    category,
+    department,
+    severity,
+    priority: priorityMap[severity],
+    suggestedAction: matchedRule.action,
+    reasoning: `Classified as ${category} (${severity}) via Drishti local rule-based engine and routed to ${department}.`,
+    estimatedResolutionDays: severity === 'Critical' ? 1 : severity === 'High' ? 2 : 4,
+    detectedLanguage: params.language || 'en-IN',
+    source: 'local-rule-engine',
+    disclaimer:
+      'Demo suggestion generated by Drishti local rule-based analyzer (static deployment mode).',
+  };
+}
+
+export function generateClientInsightsFallback(complaints: CivicComplaint[]): CivicInsightItem[] {
+  const insights: CivicInsightItem[] = [];
+  const open = complaints.filter((c) => c.status !== 'Resolved');
+
+  const topSupported = [...open].sort((a, b) => b.supportCount - a.supportCount).slice(0, 3);
+  if (topSupported.length > 0) {
+    insights.push({
+      id: 'client-insight-attention',
+      type: 'high-attention',
+      title: `Top Community-Supported Issues (${topSupported.reduce((s, c) => s + c.supportCount, 0)} Endorsements)`,
+      ward: topSupported[0].location.ward,
+      summary: `${topSupported[0].id} leads neighborhood urgency votes.`,
+      explanation: `Citizen endorsements concentrate on ${topSupported.map((c) => c.id).join(', ')}.`,
+      affectedComplaintIds: topSupported.map((c) => c.id),
+      severity: topSupported[0].severity,
+      dataOrigin: complaints.some((c) => !c.isDemoSeed) ? 'mixed' : 'simulated-baseline',
+      recommendedDepartment: topSupported[0].department,
+    });
+  }
+
+  const potholes = open.filter((c) => c.category === 'Road Infrastructure');
+  if (potholes.length > 0) {
+    insights.push({
+      id: 'client-insight-potholes',
+      type: 'recurring-potholes',
+      title: `Road & Pothole Cluster (${potholes.length} Active Tickets)`,
+      ward: potholes[0].location.ward,
+      summary: 'Multiple surface damage complaints along arterial commuter routes.',
+      explanation: `Bundling ${potholes.slice(0, 3).map((c) => c.id).join(', ')} optimizes asphalt crew dispatch.`,
+      affectedComplaintIds: potholes.slice(0, 4).map((c) => c.id),
+      severity: 'High',
+      dataOrigin: potholes.some((c) => !c.isDemoSeed) ? 'mixed' : 'simulated-baseline',
+      recommendedDepartment: 'Municipal Road Maintenance',
+    });
+  }
+
+  const waste = open.filter((c) => c.category === 'Waste Management');
+  if (waste.length > 0) {
+    insights.push({
+      id: 'client-insight-waste',
+      type: 'waste-hotspot',
+      title: `Waste Collection Bottleneck (${waste.length} Open)`,
+      ward: waste[0].location.ward,
+      summary: 'Repeated bin overflow reports indicate collection schedule gaps.',
+      explanation: `Dispatching secondary compactor runs clears ${waste.map((c) => c.id).join(', ')}.`,
+      affectedComplaintIds: waste.map((c) => c.id),
+      severity: 'High',
+      dataOrigin: waste.some((c) => !c.isDemoSeed) ? 'mixed' : 'simulated-baseline',
+      recommendedDepartment: 'Solid Waste & Sanitation',
+    });
+  }
+
+  const water = open.filter((c) => c.category === 'Water Supply & Leaks');
+  if (water.length > 0) {
+    insights.push({
+      id: 'client-insight-water',
+      type: 'water-leak-zone',
+      title: `Water Leak Pressure Zone (${water.length} Active)`,
+      ward: water[0].location.ward,
+      summary: 'Active pipeline valve and seepage issues requiring pressure inspection.',
+      explanation: `Correlating ${water.map((c) => c.id).join(', ')} prevents further potable water loss.`,
+      affectedComplaintIds: water.map((c) => c.id),
+      severity: 'Critical',
+      dataOrigin: water.some((c) => !c.isDemoSeed) ? 'mixed' : 'simulated-baseline',
+      recommendedDepartment: 'Water Supply & Sewerage Board',
+    });
+  }
+
+  // Proximity duplicate check
+  const dupes: string[] = [];
+  for (let i = 0; i < complaints.length; i++) {
+    for (let j = i + 1; j < complaints.length; j++) {
+      if (
+        complaints[i].category === complaints[j].category &&
+        haversineKm(
+          complaints[i].location.lat,
+          complaints[i].location.lng,
+          complaints[j].location.lat,
+          complaints[j].location.lng
+        ) < 0.25
+      ) {
+        dupes.push(complaints[i].id, complaints[j].id);
+      }
+    }
+  }
+  const uniqueDupes = Array.from(new Set(dupes));
+  if (uniqueDupes.length >= 2) {
+    insights.push({
+      id: 'client-insight-dupes',
+      type: 'duplicate-cluster',
+      title: `Potential Duplicate Cluster (${uniqueDupes.length} Tickets)`,
+      ward: complaints.find((c) => c.id === uniqueDupes[0])?.location.ward || 'Malleswaram Ward 45',
+      summary: 'Overlapping reports within 250m in the same category.',
+      explanation: `Merge ${uniqueDupes.slice(0, 3).join(', ')} to preserve field crew capacity.`,
+      affectedComplaintIds: uniqueDupes.slice(0, 4),
+      severity: 'Medium',
+      dataOrigin: 'mixed',
+      recommendedDepartment: 'Municipal Road Maintenance',
+    });
+  }
+
+  return insights;
+}
