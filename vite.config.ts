@@ -28,12 +28,15 @@ export default defineConfig(() => {
         },
       },
     ],
+<<<<<<< HEAD
     base: '/',
     build: {
       outDir: 'dist',
       emptyOutDir: true,
       sourcemap: false,
     },
+=======
+>>>>>>> 94b8affe9aae2abb8779368316a4b7e4fc89a459
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),
